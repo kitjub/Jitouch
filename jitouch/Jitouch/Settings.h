@@ -57,6 +57,8 @@ extern BOOL isPrefPane;
 @interface Settings : NSObject
 
 + (void)loadSettings;
+// Same production load path; an isolated domain is usable in regression tests.
++ (void)loadSettingsFromPreferencesDomain:(NSString *)domain;
 //+ (void)noteSettingsUpdated;
 + (void)noteSettingsUpdated2;
 + (void)setKey:(NSString*)aKey withInt:(int)aValue;

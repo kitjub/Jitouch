@@ -1,4 +1,6 @@
 #import <Cocoa/Cocoa.h>
+#import <CoreFoundation/CFPreferences.h>
+#import <math.h>
 
 #import "Settings.h"
 
@@ -40,8 +42,95 @@ static NSDictionary *SettingsFixture(NSString *name, NSNumber *nativeDragProtect
     return fixture;
 }
 
+// Exercise the exact production CFPreferences startup path using unique,
+// isolated domains. Never touch com.jitouch.Jitouch or the user's settings.
+static NSDictionary *ReadDomain(NSString *domain) {
+    CFDictionaryRef values = CFPreferencesCopyMultiple(NULL, (CFStringRef)domain,
+        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    return [(NSDictionary *)values autorelease];
+}
+
+static void ClearDomain(NSString *domain) {
+    NSArray *keys = [ReadDomain(domain) allKeys];
+    if (keys.count > 0) {
+        CFPreferencesSetMultiple(NULL, (CFArrayRef)keys, (CFStringRef)domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFPreferencesSynchronize((CFStringRef)domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    }
+}
+
+static void TestPreferencesStartup(void) {
+    NSString *domain = [@"com.jitouch.EngineSettingsTests." stringByAppendingString:
+        [[NSUUID UUID] UUIDString]];
+    @try {
+        // Clean install: engine flags and command map are ready immediately,
+        // also persisted for the UI through the very same preferences domain.
+        [Settings loadSettingsFromPreferencesDomain:domain];
+        Assert(enAll == 1 && enTPAll == 1, @"clean startup opens recognition gate");
+        Assert(fabsf(clickSpeed - 0.25f) < 0.0001f &&
+               fabsf(stvt - 4.6666f) < 0.0001f, @"historical default thresholds loaded");
+        Assert([Settings isGlobalTrackpadGesture:@"One-Fix Left-Tap"
+                               enabledForCommand:@"Previous Tab"], @"default One-Fix assignment available");
+        NSDictionary *fresh = ReadDomain(domain);
+        Assert([fresh[@"enAll"] intValue] == 1 && [fresh[@"enTPAll"] intValue] == 1 &&
+               [fresh[@"TrackpadCommands"] count] == 1, @"defaults accessible from CFPreferences");
+
+        // Reproduce the reported symptom: a nonempty, partial preferences
+        // domain suppresses first-run initialization in the old implementation.
+        ClearDomain(domain);
+        NSDictionary *partial = @{@"ShowIcon": @1, @"UnknownLegacyKey": @"keep",
+            @"TrackpadCommands": SettingsFixture(@"Custom", @YES)[@"TrackpadCommands"],
+            @"MagicMouseCommands": @[], @"Revision": @13};
+        CFPreferencesSetMultiple((CFDictionaryRef)partial, NULL, (CFStringRef)domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        Assert(CFPreferencesSynchronize((CFStringRef)domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost), @"partial fixture synchronized");
+        [Settings loadSettingsFromPreferencesDomain:domain];
+        Assert(enAll == 1 && enTPAll == 1 && clickSpeed > 0 && stvt > 0,
+               @"partial domain no longer leaves recognition flags and thresholds at zero");
+        Assert([Settings isGlobalTrackpadGesture:@"Tap" enabledForCommand:@"Custom"],
+               @"existing custom gesture preserved");
+        NSDictionary *repaired = ReadDomain(domain);
+        for (NSString *key in partial) {
+            Assert([partial[key] isEqual:repaired[key]], @"existing value is untouched on disk");
+        }
+        Assert([repaired[@"RecognitionCommands"] count] == 1, @"only missing collection backfilled");
+
+        // Explicit off, an intentionally empty array, and custom thresholds
+        // are authoritative; recovery cannot overwrite them.
+        NSDictionary *disabled = @{@"enAll": @0, @"enTPAll": @0,
+            @"ClickSpeed": @0.31f, @"Sensitivity": @7.0f,
+            @"TrackpadCommands": @[], @"NativeThreeFingerDragProtection": @0};
+        CFPreferencesSetMultiple((CFDictionaryRef)disabled, NULL, (CFStringRef)domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        Assert(CFPreferencesSynchronize((CFStringRef)domain,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost), @"disabled fixture synchronized");
+        [Settings loadSettingsFromPreferencesDomain:domain];
+        Assert(enAll == 0 && enTPAll == 0, @"explicitly disabled gestures remain disabled");
+        Assert(fabsf(clickSpeed - 0.31f) < 0.0001f && stvt == 7.0f,
+               @"custom thresholds retained");
+        Assert(trackpadMap.count == 0 && nativeThreeFingerDragProtection == 0,
+               @"intentional empty map and explicit drag preference retained");
+        NSDictionary *saved = ReadDomain(domain);
+        for (NSString *key in disabled) {
+            Assert([disabled[key] isEqual:saved[key]], @"explicit configuration remains untouched on disk");
+        }
+
+        // Legacy notifications may contain fewer keys than the modern UI.
+        [Settings loadSettings2:@{@"enAll": @0, @"TrackpadCommands": @[]}];
+        Assert(enAll == 0 && enTPAll == 1 && clickSpeed > 0 && stvt > 0 &&
+               trackpadMap.count == 0, @"partial legacy snapshot uses defaults without overriding off or empty");
+        [Settings loadSettings2:@{@"ClickSpeed": @0, @"Sensitivity": @0}];
+        Assert(clickSpeed > 0 && stvt > 0, @"invalid zero thresholds cannot silently disable tap recognition");
+    } @finally {
+        ClearDomain(domain);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
+        TestPreferencesStartup();
         NSDictionary *first = SettingsFixture(@"First", @YES);
         NSDictionary *second = SettingsFixture(@"Second", @NO);
         [Settings loadSettings2:first];

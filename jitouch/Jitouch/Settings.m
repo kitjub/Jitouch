@@ -8,6 +8,7 @@
 #import "Settings.h"
 #import <CoreFoundation/CFPreferences.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <math.h>
 
 #define kGesture @"Gesture"
 #define kCommand @"Command"
@@ -147,7 +148,7 @@ static int notSynchronize;
         CFPreferencesAppSynchronize(appID);
 }
 
-+ (void)recognitionDefault {
++ (NSArray *)recognitionDefaultCommands {
     NSMutableArray *gestures1 = [[NSMutableArray alloc] init];
     ADD_GESTURE(gestures1, @"B", @"Launch Browser");
     ADD_GESTURE(gestures1, @"F", @"Launch Finder");
@@ -168,12 +169,15 @@ static int notSynchronize;
     NSMutableArray *apps = [[NSMutableArray alloc] init];
     [apps addObject:app1];
 
-    [Settings setKey:@"RecognitionCommands" with:apps];
-    [apps release];
     [gestures1 release];
+    return [apps autorelease];
 }
 
-+ (void)trackpadDefault {
++ (void)recognitionDefault {
+    [Settings setKey:@"RecognitionCommands" with:[self recognitionDefaultCommands]];
+}
+
++ (NSArray *)trackpadDefaultCommands {
     NSMutableArray *gestures1 = [[NSMutableArray alloc] init];
     ADD_GESTURE(gestures1, @"One-Fix Left-Tap", @"Previous Tab");
     ADD_GESTURE(gestures1, @"One-Fix Right-Tap", @"Next Tab");
@@ -191,13 +195,15 @@ static int notSynchronize;
     NSMutableArray *apps = [[NSMutableArray alloc] init];
     [apps addObject:app1];
 
-    [Settings setKey:@"TrackpadCommands" with:apps];
-
-    [apps release];
     [gestures1 release];
+    return [apps autorelease];
 }
 
-+ (void)magicMouseDefault {
++ (void)trackpadDefault {
+    [Settings setKey:@"TrackpadCommands" with:[self trackpadDefaultCommands]];
+}
+
++ (NSArray *)magicMouseDefaultCommands {
     NSMutableArray *gestures1 = [[NSMutableArray alloc] init];
     ADD_GESTURE(gestures1, @"Middle-Fix Index-Near-Tap", @"Next Tab");
     ADD_GESTURE(gestures1, @"Middle-Fix Index-Far-Tap", @"Previous Tab");
@@ -212,61 +218,67 @@ static int notSynchronize;
 
     NSMutableArray *apps = [[NSMutableArray alloc] init];
     [apps addObject:app1];
-    [Settings setKey:@"MagicMouseCommands" with:apps];
-    [apps release];
+
     [gestures1 release];
+    return [apps autorelease];
+}
+
++ (void)magicMouseDefault {
+    [Settings setKey:@"MagicMouseCommands" with:[self magicMouseDefaultCommands]];
+}
+
+// One source for the historical first-run defaults and missing-key recovery.
++ (NSDictionary *)defaultSettings {
+    return @{
+        @"enAll": @1, @"ClickSpeed": @0.25f, @"Sensitivity": @4.6666f,
+        @"ShowIcon": @1, @"Revision": @(kCurrentRevision), @"LogLevel": @0,
+        @"enTPAll": @1, @"Handed": @0, @"NativeThreeFingerDragProtection": @1,
+        @"enMMAll": @1, @"MMHanded": @0,
+        @"enCharRegTP": @0, @"enCharRegMM": @0, @"charRegMouseButton": @0,
+        @"charRegIndexRingDistance": @0.33f, @"enOneDrawing": @0, @"enTwoDrawing": @1,
+        @"TrackpadCommands": [self trackpadDefaultCommands],
+        @"MagicMouseCommands": [self magicMouseDefaultCommands],
+        @"RecognitionCommands": [self recognitionDefaultCommands]
+    };
+}
+
++ (NSDictionary *)missingDefaultsForSettings:(NSDictionary *)existing {
+    NSMutableDictionary *missing = [NSMutableDictionary dictionary];
+    NSDictionary *defaults = [self defaultSettings];
+    for (NSString *key in defaults) {
+        // A stored NO, zero, empty collection, old revision, or unknown custom
+        // key is intentional data, never an invitation to reset preferences.
+        if (existing[key] == nil) missing[key] = defaults[key];
+    }
+    return missing;
 }
 
 + (void)createDefaultPlist {
-    notSynchronize = 1;
-
-    //General
-    [Settings setKey:@"enAll" withInt:1];
-    [Settings setKey:@"ClickSpeed" withFloat:0.25];
-    [Settings setKey:@"Sensitivity" withFloat:4.6666];
-    [Settings setKey:@"ShowIcon" withInt:1];
-    [Settings setKey:@"Revision" withInt:kCurrentRevision];
-    [Settings setKey:@"LogLevel" withInt:0];
-
-    //Trackpad
-    [Settings setKey:@"enTPAll" withInt:1];
-    [Settings setKey:@"Handed" withInt:0];
-    [Settings setKey:@"NativeThreeFingerDragProtection" withInt:1];
-
-    //Magic Mouse
-    [Settings setKey:@"enMMAll" withInt:1];
-    [Settings setKey:@"MMHanded" withInt:0];
-
-    //Recognition
-    [Settings setKey:@"enCharRegTP" withInt:0];
-    [Settings setKey:@"enCharRegMM" withInt:0];
-    [Settings setKey:@"charRegMouseButton" withInt:0];
-    [Settings setKey:@"charRegIndexRingDistance" withFloat:0.33];
-    [Settings setKey:@"enOneDrawing" withInt:0];
-    [Settings setKey:@"enTwoDrawing" withInt:1];
-
-    [Settings trackpadDefault];
-    [Settings magicMouseDefault];
-    [Settings recognitionDefault];
-
-    CFPreferencesAppSynchronize(appID);
-
-    notSynchronize = 0;
+    // This API historically meant first-run initialization in the engine.
+    // Do not overwrite a partial or existing preferences domain.
+    [self loadSettings];
 }
 
 + (void)loadSettings2:(NSDictionary*)newSettings {
-    if (!newSettings)
+    if (![newSettings isKindOfClass:[NSDictionary class]])
         return;
 
-    if (settings != newSettings) {
-        [settings release];
-        settings = [[NSMutableDictionary alloc] initWithDictionary:newSettings];
-    }
+    // Normalize the in-memory snapshot as well as cold startup. The legacy
+    // notification protocol can carry a domain that predates newer settings.
+    NSMutableDictionary *normalized = [[NSMutableDictionary alloc]
+        initWithDictionary:[self missingDefaultsForSettings:newSettings]];
+    [normalized addEntriesFromDictionary:newSettings];
+    [settings release];
+    settings = normalized;
 
     //General
     enAll = [[settings objectForKey:@"enAll"] intValue];
     clickSpeed = [[settings objectForKey:@"ClickSpeed"] floatValue];
     stvt = [[settings objectForKey:@"Sensitivity"] floatValue];
+    // Zero/NaN tap duration cannot recognize a tap; do not modify the user's
+    // preference on disk or clamp valid custom values.
+    if (!isfinite(clickSpeed) || clickSpeed <= 0) clickSpeed = 0.25f;
+    if (!isfinite(stvt) || stvt <= 0) stvt = 4.6666f;
     logLevel = [[settings objectForKey:@"LogLevel"] intValue];
 
     //Trackpad
@@ -344,17 +356,34 @@ static int notSynchronize;
     }
 }
 
-+ (void)loadSettings {
-    NSString *plistPath = [@"~/Library/Preferences/com.jitouch.Jitouch.plist" stringByStandardizingPath];
+// Use exactly the same CFPreferences domain as JTSettingsStore. Reading the
+// backing plist directly bypasses cfprefsd and can see a stale, missing, or
+// partial file even when the modern UI shows its defaults as enabled.
++ (void)loadSettingsFromPreferencesDomain:(NSString *)domain {
+    CFStringRef preferencesID = (CFStringRef)domain;
+    BOOL synchronized = CFPreferencesSynchronize(preferencesID,
+        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    CFDictionaryRef values = CFPreferencesCopyMultiple(NULL, preferencesID,
+        kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    NSDictionary *existing = (NSDictionary *)values ?: @{};
+    NSDictionary *missing = [self missingDefaultsForSettings:existing];
+    // Backfill only absent keys (including defaults for a clean installation).
+    // Do not write if the initial synchronization failed.
+    if (synchronized && [missing count] != 0) {
+        CFPreferencesSetMultiple((CFDictionaryRef)missing, NULL, preferencesID,
+            kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        if (!CFPreferencesSynchronize(preferencesID,
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost))
+            NSLog(@"Jitouch could not synchronize missing preference defaults.");
+    }
+    // Load the merged snapshot immediately: no disk round trip, no race with
+    // creation of the physical plist, and no zero-initialized engine flags.
+    [self loadSettings2:existing];
+    if (values != NULL) CFRelease(values);
+}
 
-    NSData *plistXML = [[NSFileManager defaultManager] contentsAtPath:plistPath];
-    NSError *error = nil;
-    NSDictionary *newSettings = [NSPropertyListSerialization
-                             propertyListWithData:plistXML
-                             options:NSPropertyListMutableContainersAndLeaves
-                             format:NULL
-                             error:&error];
-    [Settings loadSettings2:newSettings];
++ (void)loadSettings {
+    [self loadSettingsFromPreferencesDomain:(NSString *)appID];
 }
 
 + (void)loadSettings:(id)sender {
